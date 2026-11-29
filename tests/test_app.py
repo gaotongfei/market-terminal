@@ -1,0 +1,252 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+
+import httpx
+import pytest
+from rich.text import Text
+from textual.widgets import Input, OptionList, Static
+
+from market_tracker.app import PairPicker, TrackerApp, TrackerScreen
+from market_tracker.models import Pair
+from market_tracker.providers import Binance, GoogleNews
+from market_tracker.watchlist import Watchlist, WatchlistError
+
+APPLE = Pair("AAPLBUSDT", "AAPLB", "USDT")
+ETH = Pair("ETHBTC", "ETH", "BTC")
+SOL = Pair("SOLUSDC", "SOL", "USDC")
+URL = "https://news.google.com/rss/articles/test-source"
+
+
+def catalog_response():
+    return httpx.Response(200, json={"symbols": [
+        {"symbol": pair.symbol, "baseAsset": pair.base, "quoteAsset": pair.quote,
+         "status": "TRADING", "isSpotTradingAllowed": True}
+        for pair in (APPLE, ETH, SOL)
+    ]})
+
+
+def price_response(symbol, amount="10.500"):
+    return httpx.Response(200, json={"symbol": symbol, "price": amount})
+
+
+def news_response(title="[NEWS] Market report"):
+    time = format_datetime(datetime.now(UTC) - timedelta(minutes=1))
+    return httpx.Response(200, text=(
+        f"<rss><channel><item><title>{title}</title><source>Test Wire</source>"
+        f"<pubDate>{time}</pubDate><link>{URL}</link></item></channel></rss>"
+    ))
+
+
+def good_response(request):
+    if request.url.path.endswith("exchangeInfo"):
+        return catalog_response()
+    if request.url.path.endswith("ticker/price"):
+        return price_response(request.url.params["symbol"])
+    return news_response()
+
+
+def make_app(handler, store):
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return http, TrackerApp(Binance(http), GoogleNews(http), store)
+
+
+def text(screen, selector):
+    content = screen.query_one(selector, Static).content
+    return content.plain if isinstance(content, Text) else content
+
+
+async def settle(app, pilot):
+    await pilot.pause()
+    await asyncio.wait_for(app.workers.wait_for_complete(), timeout=2)
+    await pilot.pause()
+
+
+async def add(app, pilot, query):
+    await pilot.press("slash")
+    await settle(app, pilot)
+    assert isinstance(app.screen, PairPicker)
+    app.screen.query_one(Input).value = query
+    await pilot.pause()
+    await pilot.press("down", "enter")
+    await settle(app, pilot)
+    assert isinstance(app.screen, TrackerScreen)
+
+
+async def test_empty_search_add_switch_remove_and_reload(tmp_path):
+    store = Watchlist(tmp_path / "watchlist.json")
+    http, app = make_app(good_response, store)
+    async with http, app.run_test(size=(64, 20)) as pilot:
+        assert text(app.screen, "#pair-title") == "Watchlist is empty"
+        await pilot.press("slash", "z", "z", "z")
+        await settle(app, pilot)
+        assert "No matching active Binance Spot pair" in text(app.screen, "#search-status")
+        assert app.screen.query_one(OptionList).option_count == 0
+        await pilot.press("escape")
+
+        await add(app, pilot, "apple")
+        assert store.load() == (APPLE,)
+        assert "AAPLB/USDT" in text(app.screen, "#pair-title")
+        assert "Binance bStock · tokenized exposure, not a share quote" == text(app.screen, "#pair-kind")
+        assert "Price: 10.5 USDT" in text(app.screen, "#price")
+        content = app.screen.query_one("#headlines", Static).content
+        assert isinstance(content, Text)
+        assert all(fragment in content.plain for fragment in ("[NEWS]", "Test Wire", "UTC", "Source link"))
+        assert any(getattr(span.style, "link", None) == URL for span in content.spans)
+        await pilot.press("l")
+        assert URL in text(app.screen, "#headlines")
+        await pilot.press("l")
+        assert URL not in text(app.screen, "#headlines")
+
+        await add(app, pilot, "ETH/BTC")
+        await add(app, pilot, "SOLUSDC")
+        await add(app, pilot, "apple")
+        assert store.load() == (APPLE, ETH, SOL)
+        assert "already tracked" in text(app.screen, "#notice")
+        watch = app.screen.query_one("#watchlist", OptionList)
+        assert app.screen.focused is watch
+        await pilot.press("end", "enter")
+        await settle(app, pilot)
+        assert "SOL/USDC" in text(app.screen, "#pair-title")
+        await pilot.press("home", "down", "enter")
+        await settle(app, pilot)
+        assert "ETH/BTC" in text(app.screen, "#pair-title")
+        assert "Price: 10.5 BTC" in text(app.screen, "#price")
+        await pilot.press("tab")
+        assert app.screen.focused.id == "headline-panel"
+        await pilot.press("shift+tab", "d")
+        await settle(app, pilot)
+        assert store.load() == (APPLE, SOL)
+        assert "SOL/USDC" in text(app.screen, "#pair-title")
+
+    http, app = make_app(good_response, store)
+    async with http, app.run_test() as pilot:
+        await settle(app, pilot)
+        assert "AAPLB/USDT" in text(app.screen, "#pair-title")
+        await pilot.press("d", "d")
+        await settle(app, pilot)
+        assert text(app.screen, "#pair-title") == "Watchlist is empty"
+        assert store.load() == ()
+
+
+@pytest.mark.parametrize("failed", ["price", "news"])
+async def test_partial_failures_leave_other_feed_visible_then_refresh(tmp_path, failed):
+    store = Watchlist(tmp_path / "watchlist.json")
+    store.save((ETH,))
+    recovered = False
+
+    def handler(request):
+        provider = "news" if request.url.host == "news.google.com" else "price"
+        if provider == failed and not recovered:
+            return httpx.Response(503)
+        if provider == "news" and recovered:
+            return httpx.Response(200, text="<rss><channel/></rss>")
+        return good_response(request)
+
+    http, app = make_app(handler, store)
+    async with http, app.run_test() as pilot:
+        await settle(app, pilot)
+        if failed == "price":
+            assert text(app.screen, "#price") == "Price unavailable: Binance returned HTTP 503"
+            assert "Test Wire" in text(app.screen, "#headlines")
+        else:
+            assert "Price: 10.5 BTC" in text(app.screen, "#price")
+            assert text(app.screen, "#headlines") == "News unavailable: Google News returned HTTP 503"
+        recovered = True
+        await pilot.press("r")
+        await settle(app, pilot)
+        assert "Price: 10.5 BTC" in text(app.screen, "#price")
+        assert text(app.screen, "#headlines") == "No usable headlines in the past 7 days."
+
+
+async def test_search_failure_does_not_remove_or_block_saved_pairs(tmp_path):
+    store = Watchlist(tmp_path / "watchlist.json")
+    store.save((APPLE, ETH))
+
+    def handler(request):
+        if request.url.path.endswith("exchangeInfo"):
+            return httpx.Response(451)
+        return good_response(request)
+
+    http, app = make_app(handler, store)
+    async with http, app.run_test() as pilot:
+        await pilot.press("slash", "e", "t", "h")
+        await settle(app, pilot)
+        message = text(app.screen, "#search-status")
+        assert "Pair catalog unavailable" in message and "451" in message
+        await pilot.press("escape", "end", "enter")
+        await settle(app, pilot)
+        assert "ETH/BTC" in text(app.screen, "#pair-title")
+        assert "Price: 10.5 BTC" in text(app.screen, "#price")
+        assert store.load() == (APPLE, ETH)
+
+
+async def test_navigation_does_not_wait_for_news_or_display_late_results(tmp_path):
+    store = Watchlist(tmp_path / "watchlist.json")
+    store.save((APPLE, ETH))
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(request):
+        if '"Apple"' in request.url.params.get("q", ""):
+            waiting.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()
+            return news_response("Late Apple news")
+        if request.url.host == "news.google.com":
+            return news_response("Ethereum news")
+        return good_response(request)
+
+    http, app = make_app(handler, store)
+    try:
+        async with http, app.run_test() as pilot:
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=2)
+                await pilot.pause()
+                assert "Price: 10.5 USDT" in text(app.screen, "#price")
+                assert text(app.screen, "#headlines") == "Loading headlines…"
+                await pilot.press("slash")
+                await pilot.pause()
+                assert isinstance(app.screen, PairPicker)
+                await pilot.press("escape", "down", "enter")
+                await pilot.pause()
+                assert "ETH/BTC" in text(app.screen, "#pair-title")
+                assert "Ethereum news" in text(app.screen, "#headlines")
+            finally:
+                release.set()
+            await settle(app, pilot)
+            assert "Ethereum news" in text(app.screen, "#headlines")
+            assert "Late Apple news" not in text(app.screen, "#headlines")
+    finally:
+        release.set()
+
+
+async def test_corrupt_watchlist_is_reported_and_never_overwritten(tmp_path):
+    path = tmp_path / "watchlist.json"
+    path.write_text("bad watchlist")
+    http, app = make_app(good_response, Watchlist(path))
+    async with http, app.run_test() as pilot:
+        assert text(app.screen, "#pair-title") == "Watchlist unavailable"
+        assert "has not been changed" in text(app.screen, "#notice")
+        await pilot.press("slash", "d", "r")
+        assert isinstance(app.screen, TrackerScreen)
+        assert path.read_text() == "bad watchlist"
+
+
+async def test_failed_save_keeps_selected_pair(tmp_path, monkeypatch):
+    store = Watchlist(tmp_path / "watchlist.json")
+    store.save((ETH,))
+
+    def fail_save(pairs):
+        raise WatchlistError("Could not save")
+
+    monkeypatch.setattr(store, "save", fail_save)
+    http, app = make_app(good_response, store)
+    async with http, app.run_test() as pilot:
+        await pilot.press("d")
+        await settle(app, pilot)
+        assert "Watchlist unchanged" in text(app.screen, "#notice")
+        assert "ETH/BTC" in text(app.screen, "#pair-title")
+        assert store.load() == (ETH,)

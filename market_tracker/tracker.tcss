@@ -1,0 +1,53 @@
+#masthead {
+    height: 1;
+    background: $primary;
+    color: $text;
+    padding: 0 1;
+    text-style: bold;
+}
+
+#desk { height: 1fr; }
+
+#sidebar {
+    width: 28%;
+    min-width: 16;
+    max-width: 30;
+    padding: 0 1;
+    border-right: solid $panel;
+}
+
+#detail {
+    width: 1fr;
+    padding: 0 1;
+}
+
+.heading { text-style: bold; }
+.muted { color: $text-muted; }
+
+#watchlist, #pair-results {
+    height: 1fr;
+    padding: 0;
+    border: none;
+}
+
+#price { margin-bottom: 1; }
+#headline-panel:focus { border-left: solid $primary; }
+#headline-panel { border-left: solid transparent; }
+#notice { padding: 0 1; }
+
+PairPicker {
+    align: center middle;
+    background: $background 75%;
+}
+
+#picker {
+    background: $surface;
+    border: round $primary;
+    padding: 0 1;
+    width: 64;
+    max-width: 96%;
+    height: 21;
+    max-height: 95%;
+}
+
+#pair-query { margin-top: 1; }

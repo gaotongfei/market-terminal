@@ -1,0 +1,274 @@
+from rich.style import Style
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Footer, Input, OptionList, Static
+from textual.widgets.option_list import Option
+from textual.worker import get_current_worker
+
+from .models import Headline, Pair, search_pairs
+from .providers import NEWS_DAYS, Binance, GoogleNews, ProviderError
+from .watchlist import Watchlist, WatchlistError
+
+
+class PairPicker(ModalScreen[Pair | None]):
+    BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("down", "results", show=False)]
+
+    def __init__(self, market: Binance, tracked: tuple[Pair, ...]) -> None:
+        super().__init__()
+        self._market = market
+        self._tracked = {pair.symbol for pair in tracked}
+        self._catalog: tuple[Pair, ...] | None = None
+        self._matches: list[Pair] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="picker"):
+            yield Static("Find a Binance Spot pair", classes="heading")
+            yield Input(placeholder="e.g. ETH/BTC, SOL, AAPLB", id="pair-query", max_length=80)
+            yield Static("Loading Binance Spot catalog…", id="search-status", markup=False)
+            yield OptionList(id="pair-results")
+            yield Static("↓ Choose result   Enter Track   Esc Cancel", classes="muted")
+
+    def on_mount(self) -> None:
+        self.query_one(Input).focus()
+        self._load_catalog()
+
+    @work
+    async def _load_catalog(self) -> None:
+        try:
+            self._catalog = await self._market.catalog()
+        except ProviderError as error:
+            if not get_current_worker().is_cancelled:
+                self.query_one("#search-status", Static).update(
+                    f"Pair catalog unavailable: {error}. Press Esc, then / to retry."
+                )
+        else:
+            if not get_current_worker().is_cancelled:
+                self._show_matches()
+
+    @on(Input.Changed)
+    def _show_matches(self) -> None:
+        if self._catalog is None:
+            return
+        query = self.query_one(Input).value.strip()
+        self._matches = search_pairs(self._catalog, query)
+        results = self.query_one(OptionList)
+        results.clear_options().add_options(
+            Option(Text(pair.label + (" · bStock" if pair.is_bstock else "")
+                        + (" · tracked" if pair.symbol in self._tracked else "")), id=pair.symbol)
+            for pair in self._matches
+        )
+        if self._matches:
+            results.highlighted = 0
+            count = len(self._matches)
+            message = f"{count} matching {'pair' if count == 1 else 'pairs'}"
+        elif query:
+            message = "No matching active Binance Spot pair. Try a symbol like ETH/BTC."
+        else:
+            message = "Type a symbol, base asset, or known name to search."
+        self.query_one("#search-status", Static).update(message)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    @on(Input.Submitted)
+    def action_results(self) -> None:
+        if self._matches:
+            self.query_one(OptionList).focus()
+
+    @on(OptionList.OptionSelected)
+    def choose_result(self, event: OptionList.OptionSelected) -> None:
+        pair = next((match for match in self._matches if match.symbol == event.option_id), None)
+        if pair is not None:
+            self.dismiss(pair)
+
+
+def _news_text(items: tuple[Headline, ...], show_urls: bool) -> Text:
+    text = Text()
+    for index, item in enumerate(items):
+        if index:
+            text.append("\n\n")
+        text.append(item.title, style="bold")
+        text.append(f"\n{item.publisher} · {item.published_at:%Y-%m-%d %H:%M} UTC\n")
+        text.append(item.url if show_urls else "Source link ↗", style=Style(underline=True, link=item.url))
+    return text
+
+
+class TrackerScreen(Screen[None]):
+    BINDINGS = [
+        Binding("slash", "search", "Find pair", key_display="/"),
+        Binding("d", "remove", "Remove selected"),
+        Binding("r", "refresh", "Refresh"),
+        Binding("l", "toggle_links", "URLs"),
+        Binding("q", "quit", "Quit"),
+    ]
+
+    def __init__(self, market: Binance, news: GoogleNews, store: Watchlist) -> None:
+        super().__init__()
+        self._market, self._news, self._store = market, news, store
+        self._pairs: tuple[Pair, ...] = ()
+        self._selected: Pair | None = None
+        self._headlines: tuple[Headline, ...] = ()
+        self._show_urls = False
+        self._can_edit = True
+
+    def compose(self) -> ComposeResult:
+        yield Static("Market Tracker · Binance Spot", id="masthead")
+        with Horizontal(id="desk"):
+            with Vertical(id="sidebar"):
+                yield Static("Watchlist", classes="heading")
+                yield OptionList(id="watchlist")
+                yield Static("↑↓ Move · Enter Select", classes="muted")
+            with Vertical(id="detail"):
+                yield Static(id="pair-title", classes="heading", markup=False)
+                yield Static(id="pair-kind", classes="muted", markup=False)
+                yield Static(id="price", markup=False)
+                with VerticalScroll(id="headline-panel"):
+                    yield Static("Recent headlines · Google News", classes="heading")
+                    yield Static(id="headlines", markup=False)
+        yield Static(id="notice", classes="muted", markup=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        try:
+            self._pairs = self._store.load()
+        except WatchlistError as error:
+            self._can_edit = False
+            self._notice(f"{error}. Fix the file and restart; it has not been changed.")
+        self._select(self._pairs[0] if self._pairs else None)
+        self.query_one("#watchlist", OptionList).focus()
+        self.set_interval(30, self._refresh_price)
+        self.set_interval(300, self._refresh_news)
+
+    def _notice(self, value: str) -> None:
+        self.query_one("#notice", Static).update(value)
+
+    def _select(self, pair: Pair | None) -> None:
+        self._selected = pair
+        self._headlines = ()
+        options = self.query_one("#watchlist", OptionList)
+        options.clear_options().add_options(
+            Option(Text(f"{'›' if tracked == pair else ' '} {tracked.label}"), id=tracked.symbol)
+            for tracked in self._pairs
+        )
+        title = self.query_one("#pair-title", Static)
+        kind = self.query_one("#pair-kind", Static)
+        price = self.query_one("#price", Static)
+        headlines = self.query_one("#headlines", Static)
+        panel = self.query_one("#headline-panel", VerticalScroll)
+        panel.display = pair is not None
+        if pair is None:
+            self.workers.cancel_group(self, "price")
+            self.workers.cancel_group(self, "news")
+            title.update("Watchlist is empty" if self._can_edit else "Watchlist unavailable")
+            kind.update("Press / to find and track an active Binance Spot pair." if self._can_edit else "")
+            price.update("")
+            headlines.update("")
+        else:
+            options.highlighted = self._pairs.index(pair)
+            title.update(pair.label if pair.name == pair.base else f"{pair.label} · {pair.name}")
+            kind.update("Binance bStock · tokenized exposure, not a share quote" if pair.is_bstock
+                        else "Binance Spot pair")
+            price.update("Price: loading…")
+            headlines.update("Loading headlines…")
+            panel.scroll_home(animate=False)
+            self.action_refresh()
+
+    def _save(self, pairs: tuple[Pair, ...]) -> bool:
+        try:
+            self._store.save(pairs)
+        except WatchlistError as error:
+            self._notice(f"{error}. Watchlist unchanged.")
+            return False
+        self._pairs = pairs
+        return True
+
+    def action_search(self) -> None:
+        if self._can_edit:
+            self.app.push_screen(PairPicker(self._market, self._pairs), self._track)
+
+    def _track(self, pair: Pair | None) -> None:
+        if pair is None:
+            return
+        existing = next((tracked for tracked in self._pairs if tracked.symbol == pair.symbol), None)
+        if existing is not None:
+            self._select(existing)
+            self._notice(f"{existing.label} is already tracked.")
+        elif self._save((*self._pairs, pair)):
+            self._select(pair)
+            self._notice(f"Tracking {pair.label}.")
+        self.query_one("#watchlist", OptionList).focus()
+
+    @on(OptionList.OptionSelected, "#watchlist")
+    def switch_pair(self, event: OptionList.OptionSelected) -> None:
+        pair = next((tracked for tracked in self._pairs if tracked.symbol == event.option_id), None)
+        if pair is not None and pair != self._selected:
+            self._notice("")
+            self._select(pair)
+
+    def action_remove(self) -> None:
+        if (pair := self._selected) is None:
+            return
+        index = self._pairs.index(pair)
+        pairs = tuple(tracked for tracked in self._pairs if tracked != pair)
+        if self._save(pairs):
+            self._select(pairs[min(index, len(pairs) - 1)] if pairs else None)
+            self._notice(f"Removed {pair.label}.")
+
+    def action_refresh(self) -> None:
+        self._refresh_price()
+        self._refresh_news()
+
+    def action_toggle_links(self) -> None:
+        self._show_urls = not self._show_urls
+        if self._headlines:
+            self.query_one("#headlines", Static).update(_news_text(self._headlines, self._show_urls))
+
+    def action_quit(self) -> None:
+        self.app.exit()
+
+    def _refresh_price(self) -> None:
+        if self._selected is not None:
+            self._read_price(self._selected)
+
+    def _refresh_news(self) -> None:
+        if self._selected is not None:
+            self._read_news(self._selected)
+
+    @work(group="price", exclusive=True)
+    async def _read_price(self, pair: Pair) -> None:
+        try:
+            quote = await self._market.price(pair)
+            text = f"Price: {quote.display_amount} {pair.quote} · fetched {quote.fetched_at:%H:%M:%S} UTC"
+        except ProviderError as error:
+            text = f"Price unavailable: {error}"
+        if not get_current_worker().is_cancelled and self._selected == pair:
+            self.query_one("#price", Static).update(text)
+
+    @work(group="news", exclusive=True)
+    async def _read_news(self, pair: Pair) -> None:
+        try:
+            items = await self._news.headlines(pair)
+            status = f"No usable headlines in the past {NEWS_DAYS} days."
+        except ProviderError as error:
+            items = ()
+            status = f"News unavailable: {error}"
+        if not get_current_worker().is_cancelled and self._selected == pair:
+            self._headlines = items
+            self.query_one("#headlines", Static).update(_news_text(items, self._show_urls) if items else status)
+
+
+class TrackerApp(App[None]):
+    TITLE = "Market Tracker"
+    CSS_PATH = "tracker.tcss"
+    ENABLE_COMMAND_PALETTE = False
+
+    def __init__(self, market: Binance, news: GoogleNews, store: Watchlist) -> None:
+        super().__init__()
+        self._tracker = TrackerScreen(market, news, store)
+
+    def get_default_screen(self) -> TrackerScreen:
+        return self._tracker
