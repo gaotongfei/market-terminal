@@ -92,6 +92,7 @@ async def test_candles_use_bounded_public_klines_with_exact_prices(timeframe):
     [[0, "1", "1", "1", "2"]], [[0, "1", "2", "NaN", "2"]],
     [[0, "1", "2", "1", "2"], [0, "1", "2", "1", "2"]],
     [[1, "1", "2", "1", "2"], [0, "1", "2", "1", "2"]],
+    [[0, "1", "2", "1", "2"], [1, "1", "2", "1", "2"]],
     [[index, "1", "2", "1", "2"] for index in range(61)],
 ])
 async def test_candles_reject_malformed_history(payload):

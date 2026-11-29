@@ -9,7 +9,7 @@ from textual.widgets import Input, OptionList, Static, TabbedContent, Tabs
 
 from market_tracker.app import PairPicker, TrackerApp, TrackerScreen
 from market_tracker.chart import CandleChart
-from market_tracker.models import Pair
+from market_tracker.models import Pair, Timeframe
 from market_tracker.providers import Binance, GoogleNews
 from market_tracker.watchlist import Watchlist, WatchlistError
 
@@ -39,11 +39,11 @@ def news_response(title="[NEWS] Market report"):
     ))
 
 
-def candle_response(base=10):
-    hour = 3_600_000
+def candle_response(base=10, *, timeframe="1h"):
+    step = Timeframe(timeframe).duration // timedelta(milliseconds=1)
     return httpx.Response(200, json=[
         [1768176000000, str(base), str(base + 4), str(base - 1), str(base + 3)],
-        [1768176000000 + hour, str(base + 3), str(base + 5), str(base), str(base + 1)],
+        [1768176000000 + step, str(base + 3), str(base + 5), str(base), str(base + 1)],
     ])
 
 
@@ -53,7 +53,7 @@ def good_response(request):
     if request.url.path.endswith("ticker/price"):
         return price_response(request.url.params["symbol"])
     if request.url.path.endswith("klines"):
-        return candle_response()
+        return candle_response(timeframe=request.url.params["interval"])
     return news_response()
 
 
@@ -169,6 +169,13 @@ async def test_price_and_news_tabs_follow_the_watchlist_and_allow_timeframe_chan
         assert "█" in chart.render().plain
         assert timeframes.active == "interval-1h"
         assert history_calls == [(APPLE.symbol, "1h")]
+        await pilot.resize_terminal(32, 12)
+        await pilot.pause()
+        assert "Enlarge the terminal" in chart.render().plain
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+        assert "█" in chart.render().plain
+        assert history_calls == [(APPLE.symbol, "1h")]
 
         assert await pilot.click("#interval-5m")
         await settle(app, pilot)
@@ -214,34 +221,104 @@ async def test_news_source_link_opens_in_browser(tmp_path, monkeypatch, show_url
         assert opened == [URL]
 
 
-@pytest.mark.parametrize("failed", ["price", "news"])
-async def test_partial_failures_leave_other_feed_visible_then_refresh(tmp_path, failed):
+@pytest.mark.parametrize("failed", ["price", "history", "news"])
+async def test_partial_failures_leave_other_feeds_usable_then_refresh(tmp_path, failed):
     store = Watchlist(tmp_path / "watchlist.json")
     store.save((ETH,))
     recovered = False
 
     def handler(request):
-        provider = "news" if request.url.host == "news.google.com" else "price"
-        if provider == failed and not recovered:
+        feed = {"price": "price", "klines": "history", "search": "news"}[request.url.path.split("/")[-1]]
+        if feed == failed and not recovered:
             return httpx.Response(503)
-        if provider == "news" and recovered:
+        if recovered and feed == "news":
             return httpx.Response(200, text="<rss><channel/></rss>")
+        if recovered and feed == "history":
+            return httpx.Response(200, json=[])
         return good_response(request)
 
     http, app = make_app(handler, store)
     async with http, app.run_test() as pilot:
         await settle(app, pilot)
+        chart = app.screen.query_one(CandleChart)
         if failed == "price":
             assert text(app.screen, "#price") == "Price unavailable: Binance returned HTTP 503"
-            assert "Test Wire" in text(app.screen, "#headlines")
         else:
             assert "Price: 10.5 BTC" in text(app.screen, "#price")
+        if failed == "history":
+            assert chart.render().plain == "Price history unavailable: Binance returned HTTP 503"
+        else:
+            assert "█" in chart.render().plain
+        await pilot.press("2")
+        if failed == "news":
             assert text(app.screen, "#headlines") == "News unavailable: Google News returned HTTP 503"
+        else:
+            assert "Test Wire" in text(app.screen, "#headlines")
         recovered = True
         await pilot.press("r")
         await settle(app, pilot)
-        assert "Price: 10.5 BTC" in text(app.screen, "#price")
         assert text(app.screen, "#headlines") == "No usable headlines in the past 7 days."
+        await pilot.press("1")
+        assert "Price: 10.5 BTC" in text(app.screen, "#price")
+        assert chart.render().plain == "No price history available for this timeframe."
+
+
+@pytest.mark.parametrize("change", ["pair", "timeframe"])
+@pytest.mark.parametrize("notification_pending", [False, True])
+async def test_history_does_not_display_late_candles_after_switching(tmp_path, change, notification_pending):
+    store = Watchlist(tmp_path / "watchlist.json")
+    store.save((APPLE, ETH))
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def handler(request):
+        if not request.url.path.endswith("klines"):
+            return good_response(request)
+        frame = request.url.params["interval"]
+        if (request.url.params["symbol"], frame) == (APPLE.symbol, "1h"):
+            waiting.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()
+            return candle_response(700)
+        return candle_response(100, timeframe=frame)
+
+    http, app = make_app(handler, store)
+    async with http, app.run_test(size=(80, 24)) as pilot:
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            await pilot.pause()
+            chart = app.screen.query_one(CandleChart)
+            assert chart.render().plain == "Loading price history…"
+            assert "Price: 10.5 USDT" in text(app.screen, "#price")
+            assert "Test Wire" in text(app.screen, "#headlines")
+
+            if notification_pending:
+                if change == "pair":
+                    control = app.screen.query_one("#watchlist", OptionList)
+                    with control.prevent(OptionList.OptionHighlighted):
+                        control.highlighted = 1
+                    message = OptionList.OptionHighlighted(control, control.highlighted_option, 1)
+                else:
+                    control = app.screen.query_one("#timeframes", Tabs)
+                    with control.prevent(Tabs.TabActivated):
+                        control.active = "interval-1d"
+                    message = Tabs.TabActivated(control, control.active_tab)
+                release.set()
+                await settle(app, pilot)
+                assert chart.render().plain == "Loading price history…"
+                control.post_message(message)
+            elif change == "pair":
+                await pilot.press("down")
+            else:
+                assert await pilot.click("#interval-1d")
+            await pilot.pause()
+            assert "105" in chart.render().plain
+        finally:
+            release.set()
+        await settle(app, pilot)
+        assert "105" in chart.render().plain
+        assert "705" not in chart.render().plain
 
 
 async def test_search_failure_does_not_remove_or_block_saved_pairs(tmp_path):

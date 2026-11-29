@@ -20,8 +20,12 @@ def render_candles(candles: tuple[Candle, ...], timeframe: Timeframe, width: int
     # Reserve space before selecting the visible candles so the scale reflects only that window.
     axis_width = min(15, width // 3)
     columns = min(span, width - axis_width - 1)
-    points = {columns - 1 - (newest - candle.opened_at) // step: candle for candle in candles
-              if (newest - candle.opened_at) // step < columns}
+    points: dict[int, Candle] = {}
+    for candle in reversed(candles):
+        offset = (newest - candle.opened_at) // step
+        if offset >= columns:
+            break
+        points[columns - 1 - offset] = candle
     low = min(candle.low for candle in points.values())
     high = max(candle.high for candle in points.values())
 
@@ -59,11 +63,22 @@ def render_candles(candles: tuple[Candle, ...], timeframe: Timeframe, width: int
 
 
 def _axis_labels(ticks: dict[int, Decimal], width: int) -> dict[int, str]:
-    for precision in range(6, 16):
-        labels = {y: format(price.normalize(), f".{precision}g").replace("E", "e") for y, price in ticks.items()}
-        if all(len(label) <= width for label in labels.values()) and len(set(labels.values())) == len(labels):
-            return labels
-    return {}
+    def fit(prices: dict[int, Decimal]) -> dict[int, str]:
+        for scientific in (False, True):
+            for precision in (6, 5, 4, 3, *range(7, 16)):
+                labels = {}
+                for y, price in prices.items():
+                    rounded = Decimal(format(price, f".{precision}g")).normalize()
+                    notation = "e" if scientific or not -5 <= rounded.adjusted() <= 7 else "f"
+                    labels[y] = format(rounded, notation)
+                if all(len(label) <= width for label in labels.values()) and len(set(labels.values())) == len(labels):
+                    return labels
+        return {}
+
+    labels = fit(ticks)
+    if not labels and len(ticks) > 2:
+        labels = fit({y: ticks[y] for y in (min(ticks), max(ticks))})
+    return labels
 
 
 class CandleChart(Widget):

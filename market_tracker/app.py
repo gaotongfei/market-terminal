@@ -283,6 +283,10 @@ class TrackerScreen(Screen[None]):
         if self._selected is not None:
             self._read_news(self._selected)
 
+    def _is_current_pair(self, pair: Pair) -> bool:
+        highlighted = self.query_one("#watchlist", OptionList).highlighted_option
+        return self._selected == pair and highlighted is not None and highlighted.id == pair.symbol
+
     @work(group="price", exclusive=True)
     async def _read_price(self, pair: Pair) -> None:
         try:
@@ -290,7 +294,7 @@ class TrackerScreen(Screen[None]):
             text = f"Price: {quote.display_amount} {pair.quote} · fetched {quote.fetched_at:%H:%M:%S} UTC"
         except ProviderError as error:
             text = f"Price unavailable: {error}"
-        if not get_current_worker().is_cancelled and self._selected == pair:
+        if not get_current_worker().is_cancelled and self._is_current_pair(pair):
             self.query_one("#price", Static).update(text)
 
     @work(group="history", exclusive=True)
@@ -301,7 +305,9 @@ class TrackerScreen(Screen[None]):
         except ProviderError as error:
             candles = ()
             status = f"Price history unavailable: {error}"
-        if not get_current_worker().is_cancelled and (self._selected, self._timeframe) == (pair, timeframe):
+        if (not get_current_worker().is_cancelled and self._is_current_pair(pair)
+                and self._timeframe == timeframe
+                and self.query_one("#timeframes", Tabs).active == f"interval-{timeframe.value}"):
             self.query_one(CandleChart).show_history(timeframe, candles, status=status)
 
     @work(group="news", exclusive=True)
@@ -312,7 +318,7 @@ class TrackerScreen(Screen[None]):
         except ProviderError as error:
             items = ()
             status = f"News unavailable: {error}"
-        if not get_current_worker().is_cancelled and self._selected == pair:
+        if not get_current_worker().is_cancelled and self._is_current_pair(pair):
             self._headlines = items
             self.query_one("#headlines", Static).update(_news_text(items, self._show_urls) if items else status)
 

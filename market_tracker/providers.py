@@ -115,12 +115,14 @@ class Binance:
         if not isinstance(data, list) or len(data) > _HISTORY_LIMIT:
             raise ProviderError("Binance sent invalid candle history")
         candles = []
-        previous = -1
+        previous: int | None = None
+        interval_ms = timeframe.duration // timedelta(milliseconds=1)
         for row in data:
             try:
-                if (not isinstance(row, list) or len(row) < 5 or type(row[0]) is not int
-                        or row[0] <= previous):
+                if not isinstance(row, list) or len(row) < 5 or type(row[0]) is not int or row[0] < 0:
                     raise ValueError("invalid candle timestamp")
+                if previous is not None and (row[0] <= previous or (row[0] - previous) % interval_ms):
+                    raise ValueError("candles do not follow the requested interval")
                 opened_at = _UTC_EPOCH + timedelta(milliseconds=row[0])
                 opening, high, low, close = map(_positive_price, row[1:5])
                 if low > min(opening, close) or high < max(opening, close):
