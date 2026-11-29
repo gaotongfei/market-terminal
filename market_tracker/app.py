@@ -116,7 +116,7 @@ class TrackerScreen(Screen[None]):
         self._can_edit = True
 
     def compose(self) -> ComposeResult:
-        yield Static("Market Tracker · Binance Spot", id="masthead")
+        yield Static(f"{self.app.title} · Binance Spot", id="masthead")
         with Horizontal(id="desk"):
             with Vertical(id="sidebar"):
                 yield Static("Watchlist", classes="heading")
@@ -270,7 +270,7 @@ class TrackerScreen(Screen[None]):
 
 
 class TrackerApp(App[None]):
-    TITLE = "Market Tracker"
+    TITLE = "Market Terminal"
     CSS_PATH = "tracker.tcss"
     ENABLE_COMMAND_PALETTE = False
 

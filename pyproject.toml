@@ -1,5 +1,5 @@
 [project]
-name = "market-tracker"
+name = "market-terminal"
 version = "0.1.0"
 description = "Terminal watchlist for Binance Spot prices and public headlines"
 readme = "README.md"

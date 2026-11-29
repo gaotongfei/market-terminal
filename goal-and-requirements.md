@@ -2,10 +2,10 @@
 id: agentic-trader
 type: goal-and-requirements
 status: active
-title: Terminal Market Tracker
+title: Market Terminal
 ---
 
-# Terminal Market Tracker
+# Market Terminal
 
 Give an individual reader one place to check a set of Binance Spot pairs and their related news from a terminal, without an account or local server.
 

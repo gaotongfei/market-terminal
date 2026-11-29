@@ -115,7 +115,7 @@ linkify = [
 ]
 
 [[package]]
-name = "market-tracker"
+name = "market-terminal"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

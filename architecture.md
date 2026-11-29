@@ -2,11 +2,11 @@
 id: agentic-trader-architecture
 type: architecture-design
 status: draft
-title: Terminal Market Tracker architecture
+title: Market Terminal architecture
 parent: agentic-trader
 ---
 
-# Terminal Market Tracker architecture
+# Market Terminal architecture
 
 ## Topology
 

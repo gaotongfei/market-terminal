@@ -1,4 +1,4 @@
-# Terminal Market Tracker
+# Market Terminal
 
 A Python and Textual watchlist for Binance Spot prices and related public headlines. No local server, account, API keys, or trading features.
 

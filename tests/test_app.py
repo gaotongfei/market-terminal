@@ -79,6 +79,7 @@ async def test_empty_search_add_switch_remove_and_reload(tmp_path):
     store = Watchlist(tmp_path / "watchlist.json")
     http, app = make_app(good_response, store)
     async with http, app.run_test(size=(64, 20)) as pilot:
+        assert text(app.screen, "#masthead") == "Market Terminal · Binance Spot"
         assert text(app.screen, "#pair-title") == "Watchlist is empty"
         await pilot.press("slash", "z", "z", "z")
         await settle(app, pilot)

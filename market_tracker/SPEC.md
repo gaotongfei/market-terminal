@@ -2,11 +2,11 @@
 id: terminal-market-tracker
 type: module-design
 status: draft
-title: Terminal tracker data and interaction
+title: Market Terminal data and interaction
 parent: agentic-trader-architecture
 ---
 
-# Terminal tracker data and interaction
+# Market Terminal data and interaction
 
 ## Discovery and storage
 
