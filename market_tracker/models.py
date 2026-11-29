@@ -1,6 +1,7 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 
 # BTech's ADGM disclosure (2026-11-20) and IBITB prospectus; see README.
 _BSTOCKS = frozenset("""
@@ -68,6 +69,29 @@ class Quote:
     def display_amount(self) -> str:
         text = format(self.amount, "f")
         return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+class Timeframe(StrEnum):
+    FIVE_MINUTES = "5m"
+    FIFTEEN_MINUTES = "15m"
+    HOURLY = "1h"
+    FOUR_HOURS = "4h"
+    DAILY = "1d"
+    WEEKLY = "1w"
+
+    @property
+    def duration(self) -> timedelta:
+        minutes_per_unit = {"m": 1, "h": 60, "d": 1440, "w": 10080}
+        return timedelta(minutes=int(self.value[:-1]) * minutes_per_unit[self.value[-1]])
+
+
+@dataclass(frozen=True, slots=True)
+class Candle:
+    opened_at: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
 
 
 @dataclass(frozen=True, slots=True)
