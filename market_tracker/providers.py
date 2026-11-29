@@ -10,11 +10,13 @@ from xml.etree import ElementTree
 
 import httpx
 
-from .models import Headline, Pair, Quote
+from .models import Candle, Headline, Pair, Quote, Timeframe
 
 _BINANCE = "https://data-api.binance.vision/api/v3"
 _GOOGLE_NEWS = "https://news.google.com/rss/search"
 _CATALOG_TTL = 300
+_HISTORY_LIMIT = 60
+_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 NEWS_DAYS = 7
 
 
@@ -38,6 +40,15 @@ async def _download(http: httpx.AsyncClient, url: str, params: dict[str, str], l
         raise
     except httpx.RequestError as error:
         raise ProviderError("could not reach the provider") from error
+
+
+def _positive_price(raw: object) -> Decimal:
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,32}(?:\.[0-9]{1,32})?", raw):
+        raise ValueError("invalid price")
+    amount = Decimal(raw)
+    if amount <= 0:
+        raise ValueError("invalid price")
+    return amount
 
 
 class Binance:
@@ -91,13 +102,34 @@ class Binance:
         data = await self._json("ticker/price", {"symbol": pair.symbol}, limit=16 * 1024)
         if not isinstance(data, dict) or data.get("symbol") != pair.symbol:
             raise ProviderError("Binance did not return a quote for this pair")
-        raw = data.get("price")
-        if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,32}(?:\.[0-9]{1,32})?", raw):
-            raise ProviderError("Binance sent an invalid price")
-        amount = Decimal(raw)
-        if amount <= 0:
-            raise ProviderError("Binance sent an invalid price")
+        try:
+            amount = _positive_price(data.get("price"))
+        except ValueError as error:
+            raise ProviderError("Binance sent an invalid price") from error
         return Quote(amount, datetime.now(UTC))
+
+    async def candles(self, pair: Pair, timeframe: Timeframe) -> tuple[Candle, ...]:
+        data = await self._json("klines", {
+            "symbol": pair.symbol, "interval": timeframe.value, "limit": str(_HISTORY_LIMIT),
+        }, limit=64 * 1024)
+        if not isinstance(data, list) or len(data) > _HISTORY_LIMIT:
+            raise ProviderError("Binance sent invalid candle history")
+        candles = []
+        previous = -1
+        for row in data:
+            try:
+                if (not isinstance(row, list) or len(row) < 5 or type(row[0]) is not int
+                        or row[0] <= previous):
+                    raise ValueError("invalid candle timestamp")
+                opened_at = _UTC_EPOCH + timedelta(milliseconds=row[0])
+                opening, high, low, close = map(_positive_price, row[1:5])
+                if low > min(opening, close) or high < max(opening, close):
+                    raise ValueError("invalid OHLC range")
+            except (ValueError, OverflowError) as error:
+                raise ProviderError("Binance sent invalid candle history") from error
+            candles.append(Candle(opened_at, opening, high, low, close))
+            previous = row[0]
+        return tuple(candles)
 
 
 def _plain_text(value: str) -> str:

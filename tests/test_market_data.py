@@ -6,7 +6,7 @@ from xml.sax.saxutils import escape
 import httpx
 import pytest
 
-from market_tracker.models import Pair, search_pairs
+from market_tracker.models import Candle, Pair, Timeframe, search_pairs
 from market_tracker.providers import Binance, GoogleNews, ProviderError
 
 APPLE = Pair("AAPLBUSDT", "AAPLB", "USDT")
@@ -69,6 +69,42 @@ async def test_price_uses_binance_symbol_and_keeps_decimal_precision():
     assert quote.fetched_at.tzinfo == UTC
 
 
+@pytest.mark.parametrize("timeframe", list(Timeframe))
+async def test_candles_use_bounded_public_klines_with_exact_prices(timeframe):
+    opened_at = datetime(2026, 1, 12, tzinfo=UTC)
+    row = [int(opened_at.timestamp() * 1000), "0.0000000012345600", "0.03", "0.0000000001", "0.02"]
+
+    def klines(request):
+        assert request.url.host == "data-api.binance.vision"
+        assert request.url.path == "/api/v3/klines"
+        assert dict(request.url.params) == {"symbol": "ETHBTC", "interval": timeframe.value, "limit": "60"}
+        assert "X-MBX-APIKEY" not in request.headers
+        return httpx.Response(200, json=[row])
+
+    async with client(klines) as http:
+        assert await Binance(http).candles(ETH_BTC, timeframe) == (
+            Candle(opened_at, *(Decimal(raw) for raw in row[1:])),
+        )
+
+
+@pytest.mark.parametrize("payload", [
+    {}, [[]], [[True, "1", "2", "1", "2"]], [[10**30, "1", "2", "1", "2"]],
+    [[0, "1", "1", "1", "2"]], [[0, "1", "2", "NaN", "2"]],
+    [[0, "1", "2", "1", "2"], [0, "1", "2", "1", "2"]],
+    [[1, "1", "2", "1", "2"], [0, "1", "2", "1", "2"]],
+    [[index, "1", "2", "1", "2"] for index in range(61)],
+])
+async def test_candles_reject_malformed_history(payload):
+    async with client(lambda request: httpx.Response(200, json=payload)) as http:
+        with pytest.raises(ProviderError, match="invalid candle history"):
+            await Binance(http).candles(ETH_BTC, Timeframe.HOURLY)
+
+
+async def test_valid_empty_candle_history_is_not_an_error():
+    async with client(lambda request: httpx.Response(200, json=[])) as http:
+        assert await Binance(http).candles(ETH_BTC, Timeframe.HOURLY) == ()
+
+
 @pytest.mark.parametrize("payload", [
     {"symbol": "ETHUSDT", "price": "10.0"}, {"symbol": "ETHBTC", "price": "NaN"},
     {"symbol": "ETHBTC", "price": "0.0"}, {"symbol": "ETHBTC", "price": 1},
@@ -90,7 +126,7 @@ async def test_catalog_failures_are_not_empty_search_results(response, reason):
             await Binance(http).catalog()
 
 
-async def test_binance_rate_limit_is_shared_between_catalog_and_price():
+async def test_binance_rate_limit_is_shared_by_all_market_data_calls():
     calls = []
 
     def quota(request):
@@ -103,6 +139,8 @@ async def test_binance_rate_limit_is_shared_between_catalog_and_price():
             await market.price(ETH_BTC)
         with pytest.raises(ProviderError, match="rate limit"):
             await market.catalog()
+        with pytest.raises(ProviderError, match="rate limit"):
+            await market.candles(ETH_BTC, Timeframe.HOURLY)
     assert calls == ["/api/v3/ticker/price"]
 
 
