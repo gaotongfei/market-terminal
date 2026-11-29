@@ -95,7 +95,6 @@ async def test_empty_search_add_switch_remove_and_reload(tmp_path):
         content = app.screen.query_one("#headlines", Static).content
         assert isinstance(content, Text)
         assert all(fragment in content.plain for fragment in ("[NEWS]", "Test Wire", "UTC", "Source link"))
-        assert any(getattr(span.style, "link", None) == URL for span in content.spans)
         await pilot.press("l")
         assert URL in text(app.screen, "#headlines")
         await pilot.press("l")
@@ -136,6 +135,27 @@ async def test_empty_search_add_switch_remove_and_reload(tmp_path):
         await settle(app, pilot)
         assert text(app.screen, "#pair-title") == "Watchlist is empty"
         assert store.load() == ()
+
+
+@pytest.mark.parametrize("show_url", [False, True])
+async def test_news_source_link_opens_in_browser(tmp_path, monkeypatch, show_url):
+    store = Watchlist(tmp_path / "watchlist.json")
+    store.save((ETH,))
+    http, app = make_app(good_response, store)
+    opened = []
+    monkeypatch.setattr(app, "open_url", opened.append)
+
+    async with http, app.run_test(size=(80, 24)) as pilot:
+        await settle(app, pilot)
+        if show_url:
+            await pilot.press("l")
+            assert URL in text(app.screen, "#headlines")
+        else:
+            assert "Source link" in text(app.screen, "#headlines")
+        assert await pilot.click("#headlines", offset=(0, 0))
+        assert opened == []
+        assert await pilot.click("#headlines", offset=(0, 2))
+        assert opened == [URL]
 
 
 @pytest.mark.parametrize("failed", ["price", "news"])

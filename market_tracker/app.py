@@ -93,7 +93,10 @@ def _news_text(items: tuple[Headline, ...], show_urls: bool) -> Text:
             text.append("\n\n")
         text.append(item.title, style="bold")
         text.append(f"\n{item.publisher} · {item.published_at:%Y-%m-%d %H:%M} UTC\n")
-        text.append(item.url if show_urls else "Source link ↗", style=Style(underline=True, link=item.url))
+        text.append(
+            item.url if show_urls else "Source link ↗",
+            style=Style(underline=True, meta={"@click": ("screen.open_news_source", (item.url,))}),
+        )
     return text
 
 
@@ -234,6 +237,10 @@ class TrackerScreen(Screen[None]):
         self._show_urls = not self._show_urls
         if self._headlines:
             self.query_one("#headlines", Static).update(_news_text(self._headlines, self._show_urls))
+
+    def action_open_news_source(self, url: str) -> None:
+        if any(item.url == url for item in self._headlines):
+            self.app.open_url(url)
 
     def action_quit(self) -> None:
         self.app.exit()
