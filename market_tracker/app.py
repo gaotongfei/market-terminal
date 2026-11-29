@@ -5,11 +5,12 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Footer, Input, OptionList, Static
+from textual.widgets import Footer, Input, OptionList, Static, Tab, TabbedContent, TabPane, Tabs
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
-from .models import Headline, Pair, search_pairs
+from .chart import CandleChart
+from .models import Headline, Pair, Timeframe, search_pairs
 from .providers import NEWS_DAYS, Binance, GoogleNews, ProviderError
 from .watchlist import Watchlist, WatchlistError
 
@@ -102,6 +103,8 @@ def _news_text(items: tuple[Headline, ...], show_urls: bool) -> Text:
 
 class TrackerScreen(Screen[None]):
     BINDINGS = [
+        Binding("1", "show_tab('price-tab')", "Price"),
+        Binding("2", "show_tab('news-tab')", "News"),
         Binding("slash", "search", "Find pair", key_display="/"),
         Binding("d", "remove", "Remove selected"),
         Binding("r", "refresh", "Refresh"),
@@ -114,6 +117,7 @@ class TrackerScreen(Screen[None]):
         self._market, self._news, self._store = market, news, store
         self._pairs: tuple[Pair, ...] = ()
         self._selected: Pair | None = None
+        self._timeframe = Timeframe.HOURLY
         self._headlines: tuple[Headline, ...] = ()
         self._show_urls = False
         self._can_edit = True
@@ -128,10 +132,17 @@ class TrackerScreen(Screen[None]):
             with Vertical(id="detail"):
                 yield Static(id="pair-title", classes="heading", markup=False)
                 yield Static(id="pair-kind", classes="muted", markup=False)
-                yield Static(id="price", markup=False)
-                with VerticalScroll(id="headline-panel"):
-                    yield Static("Recent headlines · Google News", classes="heading")
-                    yield Static(id="headlines", markup=False)
+                with TabbedContent(initial="price-tab", id="detail-tabs"):
+                    with TabPane("Price", id="price-tab"):
+                        yield Static(id="price", markup=False)
+                        yield Static(id="history-heading", classes="heading", markup=False)
+                        yield Tabs(*(Tab(frame.value, id=f"interval-{frame.value}") for frame in Timeframe),
+                                   active=f"interval-{self._timeframe.value}", id="timeframes")
+                        yield CandleChart(id="price-history")
+                    with TabPane("News", id="news-tab"):
+                        with VerticalScroll(id="headline-panel"):
+                            yield Static("Recent headlines · Google News", classes="heading")
+                            yield Static(id="headlines", markup=False)
         yield Static(id="notice", classes="muted", markup=False)
         yield Footer()
 
@@ -143,7 +154,7 @@ class TrackerScreen(Screen[None]):
             self._notice(f"{error}. Fix the file and restart; it has not been changed.")
         self._select(self._pairs[0] if self._pairs else None)
         self.query_one("#watchlist", OptionList).focus()
-        self.set_interval(30, self._refresh_price)
+        self.set_interval(30, self._refresh_market)
         self.set_interval(300, self._refresh_news)
 
     def _notice(self, value: str) -> None:
@@ -167,10 +178,11 @@ class TrackerScreen(Screen[None]):
         price = self.query_one("#price", Static)
         headlines = self.query_one("#headlines", Static)
         panel = self.query_one("#headline-panel", VerticalScroll)
-        panel.display = pair is not None
+        self.query_one("#detail-tabs", TabbedContent).display = pair is not None
         if pair is None:
-            self.workers.cancel_group(self, "price")
-            self.workers.cancel_group(self, "news")
+            for group in ("price", "history", "news"):
+                self.workers.cancel_group(self, group)
+            self.query_one(CandleChart).show_history(self._timeframe)
             title.update("Watchlist is empty" if self._can_edit else "Watchlist unavailable")
             kind.update("Press / to find and track an active Binance Spot pair." if self._can_edit else "")
             price.update("")
@@ -182,6 +194,8 @@ class TrackerScreen(Screen[None]):
             kind.update("Binance bStock · tokenized exposure, not a share quote" if pair.is_bstock
                         else "Binance Spot pair")
             price.update("Price: loading…")
+            self.query_one("#history-heading", Static).update(f"Price history · {pair.quote}")
+            self.query_one(CandleChart).show_history(self._timeframe, status="Loading price history…")
             headlines.update("Loading headlines…")
             panel.scroll_home(animate=False)
             self.action_refresh()
@@ -229,8 +243,23 @@ class TrackerScreen(Screen[None]):
             self._select(pairs[min(index, len(pairs) - 1)] if pairs else None)
             self._notice(f"Removed {pair.label}.")
 
+    def action_show_tab(self, tab: str) -> None:
+        if self._selected is not None:
+            self.query_one("#detail-tabs", TabbedContent).active = tab
+
+    @on(Tabs.TabActivated, "#timeframes")
+    def switch_timeframe(self, event: Tabs.TabActivated) -> None:
+        if event.tab.id is None or event.tab.id != event.tabs.active:
+            return
+        timeframe = Timeframe(event.tab.id.removeprefix("interval-"))
+        if timeframe != self._timeframe:
+            self._timeframe = timeframe
+            if self._selected is not None:
+                self.query_one(CandleChart).show_history(timeframe, status="Loading price history…")
+                self._read_history(self._selected, timeframe)
+
     def action_refresh(self) -> None:
-        self._refresh_price()
+        self._refresh_market()
         self._refresh_news()
 
     def action_toggle_links(self) -> None:
@@ -245,9 +274,10 @@ class TrackerScreen(Screen[None]):
     def action_quit(self) -> None:
         self.app.exit()
 
-    def _refresh_price(self) -> None:
+    def _refresh_market(self) -> None:
         if self._selected is not None:
             self._read_price(self._selected)
+            self._read_history(self._selected, self._timeframe)
 
     def _refresh_news(self) -> None:
         if self._selected is not None:
@@ -262,6 +292,17 @@ class TrackerScreen(Screen[None]):
             text = f"Price unavailable: {error}"
         if not get_current_worker().is_cancelled and self._selected == pair:
             self.query_one("#price", Static).update(text)
+
+    @work(group="history", exclusive=True)
+    async def _read_history(self, pair: Pair, timeframe: Timeframe) -> None:
+        try:
+            candles = await self._market.candles(pair, timeframe)
+            status = "No price history available for this timeframe."
+        except ProviderError as error:
+            candles = ()
+            status = f"Price history unavailable: {error}"
+        if not get_current_worker().is_cancelled and (self._selected, self._timeframe) == (pair, timeframe):
+            self.query_one(CandleChart).show_history(timeframe, candles, status=status)
 
     @work(group="news", exclusive=True)
     async def _read_news(self, pair: Pair) -> None:

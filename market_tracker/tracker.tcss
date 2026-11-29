@@ -30,9 +30,15 @@
     border: none;
 }
 
-#price { margin-bottom: 1; }
+#detail-tabs, #detail-tabs > ContentSwitcher, #price-tab, #news-tab, #price-history {
+    height: 1fr;
+}
+
+#headline-panel {
+    height: 1fr;
+    border-left: solid transparent;
+}
 #headline-panel:focus { border-left: solid $primary; }
-#headline-panel { border-left: solid transparent; }
 #notice { padding: 0 1; }
 
 PairPicker {

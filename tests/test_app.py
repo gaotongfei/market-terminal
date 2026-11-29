@@ -5,9 +5,10 @@ from email.utils import format_datetime
 import httpx
 import pytest
 from rich.text import Text
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Input, OptionList, Static, TabbedContent, Tabs
 
 from market_tracker.app import PairPicker, TrackerApp, TrackerScreen
+from market_tracker.chart import CandleChart
 from market_tracker.models import Pair
 from market_tracker.providers import Binance, GoogleNews
 from market_tracker.watchlist import Watchlist, WatchlistError
@@ -38,11 +39,21 @@ def news_response(title="[NEWS] Market report"):
     ))
 
 
+def candle_response(base=10):
+    hour = 3_600_000
+    return httpx.Response(200, json=[
+        [1768176000000, str(base), str(base + 4), str(base - 1), str(base + 3)],
+        [1768176000000 + hour, str(base + 3), str(base + 5), str(base), str(base + 1)],
+    ])
+
+
 def good_response(request):
     if request.url.path.endswith("exchangeInfo"):
         return catalog_response()
     if request.url.path.endswith("ticker/price"):
         return price_response(request.url.params["symbol"])
+    if request.url.path.endswith("klines"):
+        return candle_response()
     return news_response()
 
 
@@ -119,7 +130,7 @@ async def test_empty_search_add_switch_remove_and_reload(tmp_path):
         assert "ETH/BTC" in text(app.screen, "#pair-title")
         assert watch.highlighted_option.id == ETH.symbol
         assert watch.highlighted_option.prompt.plain == "› ETH/BTC"
-        await pilot.press("tab", "down")
+        await pilot.press("2", "tab", "tab", "down")
         assert app.screen.focused.id == "headline-panel"
         assert "ETH/BTC" in text(app.screen, "#pair-title")
         await pilot.press("shift+tab", "d")
@@ -137,6 +148,50 @@ async def test_empty_search_add_switch_remove_and_reload(tmp_path):
         assert store.load() == ()
 
 
+async def test_price_and_news_tabs_follow_the_watchlist_and_allow_timeframe_changes(tmp_path):
+    store = Watchlist(tmp_path / "watchlist.json")
+    store.save((APPLE, ETH))
+    history_calls = []
+
+    def handler(request):
+        if request.url.path.endswith("klines"):
+            history_calls.append((request.url.params["symbol"], request.url.params["interval"]))
+        return good_response(request)
+
+    http, app = make_app(handler, store)
+    async with http, app.run_test(size=(80, 24)) as pilot:
+        await settle(app, pilot)
+        tabs = app.screen.query_one(TabbedContent)
+        timeframes = app.screen.query_one("#timeframes", Tabs)
+        chart = app.screen.query_one(CandleChart)
+        assert tabs.active == "price-tab"
+        assert chart.content_size.height >= 4
+        assert "█" in chart.render().plain
+        assert timeframes.active == "interval-1h"
+        assert history_calls == [(APPLE.symbol, "1h")]
+
+        assert await pilot.click("#interval-5m")
+        await settle(app, pilot)
+        assert timeframes.active == "interval-5m"
+        assert history_calls[-1] == (APPLE.symbol, "5m")
+        await pilot.press("right")
+        await settle(app, pilot)
+        assert timeframes.active == "interval-15m"
+        assert history_calls[-1] == (APPLE.symbol, "15m")
+
+        assert await pilot.click(tabs.get_tab("news-tab"))
+        assert tabs.active == "news-tab"
+        assert await pilot.click("#watchlist", offset=(1, 0))
+        await pilot.press("down")
+        await settle(app, pilot)
+        assert "ETH/BTC" in text(app.screen, "#pair-title")
+        assert tabs.active == "news-tab"
+        await pilot.press("1")
+        assert tabs.active == "price-tab"
+        assert "Price: 10.5 BTC" in text(app.screen, "#price")
+        assert history_calls[-1] == (ETH.symbol, "15m")
+
+
 @pytest.mark.parametrize("show_url", [False, True])
 async def test_news_source_link_opens_in_browser(tmp_path, monkeypatch, show_url):
     store = Watchlist(tmp_path / "watchlist.json")
@@ -147,6 +202,7 @@ async def test_news_source_link_opens_in_browser(tmp_path, monkeypatch, show_url
 
     async with http, app.run_test(size=(80, 24)) as pilot:
         await settle(app, pilot)
+        await pilot.press("2")
         if show_url:
             await pilot.press("l")
             assert URL in text(app.screen, "#headlines")
