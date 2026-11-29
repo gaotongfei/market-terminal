@@ -16,6 +16,8 @@ The watchlist persists its ordered symbols and base/quote metadata in atomic JSO
 
 ## Display and refresh
 
+Moving the watchlist highlight selects the pair immediately. The search picker still requires explicit confirmation before adding a pair to storage.
+
 Fetch prices and headlines independently for the selected pair. A successful price is the exact Binance Spot ticker in its quote asset, with the local fetch time. Headlines are a best-effort public RSS search for the base asset, newest first and bounded in size and age. Only usable entries with a publisher, publication time, and HTTPS source link are displayed. An RSS redirect is not presented as a direct publisher URL.
 
 Selection changes invalidate in-flight observations. Refresh workers do not hold keyboard focus and cannot publish a superseded result. A failed feed replaces that feed's reading with its own unavailable state without affecting the other feed or the watchlist.

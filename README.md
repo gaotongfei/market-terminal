@@ -15,7 +15,7 @@ uv run --locked --no-dev python -m market_tracker
 ## Use
 
 - **`/`** opens pair search. Type a symbol such as `ETH/BTC` or `AAPLB`, or a known asset name. Press **↓** to focus the results, choose a pair with the arrows, then press **Enter** to track it. **Esc** cancels. Search uses Binance's active Spot catalog across quote currencies.
-- In the watchlist, use **↑/↓** (or **Home/End**) and **Enter** to switch to any tracked pair. **`d`** removes the pair shown in the details pane, marked **›** in the watchlist.
+- In the watchlist, use **↑/↓** (or **Home/End**) to switch pairs immediately, without pressing Enter. **`d`** removes the pair shown in the details pane, marked **›** in the watchlist.
 - **Tab** focuses the headlines so you can scroll with the arrows or **PgUp/PgDn**. Headlines show the publisher and publication time in UTC. **`l`** toggles full URLs for terminals without clickable links. Google News may supply a redirect rather than a direct publisher URL.
 - **`r`** refreshes both feeds; **`q`** quits. While a pair is selected, its Binance price and Google News headlines refresh independently (about every 30 seconds and five minutes, respectively). The price timestamp is when the ticker was fetched, not when the last trade occurred. News is a best-effort search for the base asset over the past seven days.
 

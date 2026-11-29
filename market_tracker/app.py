@@ -121,7 +121,7 @@ class TrackerScreen(Screen[None]):
             with Vertical(id="sidebar"):
                 yield Static("Watchlist", classes="heading")
                 yield OptionList(id="watchlist")
-                yield Static("↑↓ Move · Enter Select", classes="muted")
+                yield Static("↑↓ Switch pair", classes="muted")
             with Vertical(id="detail"):
                 yield Static(id="pair-title", classes="heading", markup=False)
                 yield Static(id="pair-kind", classes="muted", markup=False)
@@ -134,7 +134,7 @@ class TrackerScreen(Screen[None]):
 
     def on_mount(self) -> None:
         try:
-            self._pairs = self._store.load()
+            self._set_watchlist(self._store.load())
         except WatchlistError as error:
             self._can_edit = False
             self._notice(f"{error}. Fix the file and restart; it has not been changed.")
@@ -146,14 +146,19 @@ class TrackerScreen(Screen[None]):
     def _notice(self, value: str) -> None:
         self.query_one("#notice", Static).update(value)
 
+    def _set_watchlist(self, pairs: tuple[Pair, ...]) -> None:
+        self._pairs = pairs
+        self.query_one("#watchlist", OptionList).set_options(
+            Option(Text(f"  {pair.label}"), id=pair.symbol) for pair in pairs
+        )
+
     def _select(self, pair: Pair | None) -> None:
+        options = self.query_one("#watchlist", OptionList)
+        previous = self._selected
+        if previous is not None and previous != pair and previous in self._pairs:
+            options.replace_option_prompt(previous.symbol, Text(f"  {previous.label}"))
         self._selected = pair
         self._headlines = ()
-        options = self.query_one("#watchlist", OptionList)
-        options.clear_options().add_options(
-            Option(Text(f"{'›' if tracked == pair else ' '} {tracked.label}"), id=tracked.symbol)
-            for tracked in self._pairs
-        )
         title = self.query_one("#pair-title", Static)
         kind = self.query_one("#pair-kind", Static)
         price = self.query_one("#price", Static)
@@ -168,6 +173,7 @@ class TrackerScreen(Screen[None]):
             price.update("")
             headlines.update("")
         else:
+            options.replace_option_prompt(pair.symbol, Text(f"› {pair.label}"))
             options.highlighted = self._pairs.index(pair)
             title.update(pair.label if pair.name == pair.base else f"{pair.label} · {pair.name}")
             kind.update("Binance bStock · tokenized exposure, not a share quote" if pair.is_bstock
@@ -183,7 +189,7 @@ class TrackerScreen(Screen[None]):
         except WatchlistError as error:
             self._notice(f"{error}. Watchlist unchanged.")
             return False
-        self._pairs = pairs
+        self._set_watchlist(pairs)
         return True
 
     def action_search(self) -> None:
@@ -202,10 +208,12 @@ class TrackerScreen(Screen[None]):
             self._notice(f"Tracking {pair.label}.")
         self.query_one("#watchlist", OptionList).focus()
 
-    @on(OptionList.OptionSelected, "#watchlist")
-    def switch_pair(self, event: OptionList.OptionSelected) -> None:
-        pair = next((tracked for tracked in self._pairs if tracked.symbol == event.option_id), None)
-        if pair is not None and pair != self._selected:
+    @on(OptionList.OptionHighlighted, "#watchlist")
+    def switch_pair(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option is not event.option_list.highlighted_option:
+            return
+        pair = self._pairs[event.option_index]
+        if pair != self._selected:
             self._notice("")
             self._select(pair)
 

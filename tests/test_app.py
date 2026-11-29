@@ -68,7 +68,9 @@ async def add(app, pilot, query):
     assert isinstance(app.screen, PairPicker)
     app.screen.query_one(Input).value = query
     await pilot.pause()
-    await pilot.press("down", "enter")
+    await pilot.press("down")
+    assert isinstance(app.screen, PairPicker)
+    await pilot.press("enter")
     await settle(app, pilot)
     assert isinstance(app.screen, TrackerScreen)
 
@@ -105,15 +107,21 @@ async def test_empty_search_add_switch_remove_and_reload(tmp_path):
         assert "already tracked" in text(app.screen, "#notice")
         watch = app.screen.query_one("#watchlist", OptionList)
         assert app.screen.focused is watch
-        await pilot.press("end", "enter")
-        await settle(app, pilot)
-        assert "SOL/USDC" in text(app.screen, "#pair-title")
-        await pilot.press("home", "down", "enter")
+        await pilot.press("down")
         await settle(app, pilot)
         assert "ETH/BTC" in text(app.screen, "#pair-title")
         assert "Price: 10.5 BTC" in text(app.screen, "#price")
-        await pilot.press("tab")
+        await pilot.press("end")
+        await settle(app, pilot)
+        assert "SOL/USDC" in text(app.screen, "#pair-title")
+        await pilot.press("up")
+        await settle(app, pilot)
+        assert "ETH/BTC" in text(app.screen, "#pair-title")
+        assert watch.highlighted_option.id == ETH.symbol
+        assert watch.highlighted_option.prompt.plain == "› ETH/BTC"
+        await pilot.press("tab", "down")
         assert app.screen.focused.id == "headline-panel"
+        assert "ETH/BTC" in text(app.screen, "#pair-title")
         await pilot.press("shift+tab", "d")
         await settle(app, pilot)
         assert store.load() == (APPLE, SOL)
@@ -174,7 +182,7 @@ async def test_search_failure_does_not_remove_or_block_saved_pairs(tmp_path):
         await settle(app, pilot)
         message = text(app.screen, "#search-status")
         assert "Pair catalog unavailable" in message and "451" in message
-        await pilot.press("escape", "end", "enter")
+        await pilot.press("escape", "end")
         await settle(app, pilot)
         assert "ETH/BTC" in text(app.screen, "#pair-title")
         assert "Price: 10.5 BTC" in text(app.screen, "#price")
@@ -210,7 +218,7 @@ async def test_navigation_does_not_wait_for_news_or_display_late_results(tmp_pat
                 await pilot.press("slash")
                 await pilot.pause()
                 assert isinstance(app.screen, PairPicker)
-                await pilot.press("escape", "down", "enter")
+                await pilot.press("escape", "down")
                 await pilot.pause()
                 assert "ETH/BTC" in text(app.screen, "#pair-title")
                 assert "Ethereum news" in text(app.screen, "#headlines")
