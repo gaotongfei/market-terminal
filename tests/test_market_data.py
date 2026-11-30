@@ -77,7 +77,7 @@ async def test_candles_use_bounded_public_klines_with_exact_prices(timeframe):
     def klines(request):
         assert request.url.host == "data-api.binance.vision"
         assert request.url.path == "/api/v3/klines"
-        assert dict(request.url.params) == {"symbol": "ETHBTC", "interval": timeframe.value, "limit": "60"}
+        assert dict(request.url.params) == {"symbol": "ETHBTC", "interval": timeframe.value, "limit": "1000"}
         assert "X-MBX-APIKEY" not in request.headers
         return httpx.Response(200, json=[row])
 
@@ -87,13 +87,28 @@ async def test_candles_use_bounded_public_klines_with_exact_prices(timeframe):
         )
 
 
+async def test_candles_accept_a_full_size_binance_response():
+    step = 3_600_000
+    rows = [
+        [index * step, "0.02563478", "0.02595628", "0.02417122", "0.02485930", "74455.70308401",
+         (index + 1) * step - 1, "1871.21320117", 165429, "36607.02698361", "919.81901275", "0"]
+        for index in range(1000)
+    ]
+    response = httpx.Response(200, json=rows)
+    assert len(response.content) > 64 * 1024
+    async with client(lambda request: response) as http:
+        candles = await Binance(http).candles(ETH_BTC, Timeframe.HOURLY)
+    assert len(candles) == 1000
+    assert candles[-1].opened_at - candles[0].opened_at == timedelta(hours=999)
+
+
 @pytest.mark.parametrize("payload", [
     {}, [[]], [[True, "1", "2", "1", "2"]], [[10**30, "1", "2", "1", "2"]],
     [[0, "1", "1", "1", "2"]], [[0, "1", "2", "NaN", "2"]],
     [[0, "1", "2", "1", "2"], [0, "1", "2", "1", "2"]],
     [[1, "1", "2", "1", "2"], [0, "1", "2", "1", "2"]],
     [[0, "1", "2", "1", "2"], [1, "1", "2", "1", "2"]],
-    [[index, "1", "2", "1", "2"] for index in range(61)],
+    [[index * 3_600_000, "1", "2", "1", "2"] for index in range(1001)],
 ])
 async def test_candles_reject_malformed_history(payload):
     async with client(lambda request: httpx.Response(200, json=payload)) as http:

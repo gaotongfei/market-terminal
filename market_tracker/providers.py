@@ -15,7 +15,8 @@ from .models import Candle, Headline, Pair, Quote, Timeframe
 _BINANCE = "https://data-api.binance.vision/api/v3"
 _GOOGLE_NEWS = "https://news.google.com/rss/search"
 _CATALOG_TTL = 300
-_HISTORY_LIMIT = 60
+_HISTORY_LIMIT = 1000
+_HISTORY_BYTE_LIMIT = 1024 * 1024
 _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 NEWS_DAYS = 7
 
@@ -111,7 +112,7 @@ class Binance:
     async def candles(self, pair: Pair, timeframe: Timeframe) -> tuple[Candle, ...]:
         data = await self._json("klines", {
             "symbol": pair.symbol, "interval": timeframe.value, "limit": str(_HISTORY_LIMIT),
-        }, limit=64 * 1024)
+        }, limit=_HISTORY_BYTE_LIMIT)
         if not isinstance(data, list) or len(data) > _HISTORY_LIMIT:
             raise ProviderError("Binance sent invalid candle history")
         candles = []
