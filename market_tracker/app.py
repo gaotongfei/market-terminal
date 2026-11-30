@@ -139,6 +139,8 @@ class TrackerScreen(Screen[None]):
                         yield Tabs(*(Tab(frame.value, id=f"interval-{frame.value}") for frame in Timeframe),
                                    active=f"interval-{self._timeframe.value}", id="timeframes")
                         yield CandleChart(id="price-history")
+                        yield Static("Tab: chart · ←/→ Pan · +/− Price · 0 Fit · End Latest",
+                                     id="chart-help", classes="muted", markup=False)
                     with TabPane("News", id="news-tab"):
                         with VerticalScroll(id="headline-panel"):
                             yield Static("Recent headlines · Google News", classes="heading")
@@ -182,7 +184,7 @@ class TrackerScreen(Screen[None]):
         if pair is None:
             for group in ("price", "history", "news"):
                 self.workers.cancel_group(self, group)
-            self.query_one(CandleChart).show_history(self._timeframe)
+            self.query_one(CandleChart).reset_history(self._timeframe)
             title.update("Watchlist is empty" if self._can_edit else "Watchlist unavailable")
             kind.update("Press / to find and track an active Binance Spot pair." if self._can_edit else "")
             price.update("")
@@ -195,7 +197,7 @@ class TrackerScreen(Screen[None]):
                         else "Binance Spot pair")
             price.update("Price: loading…")
             self.query_one("#history-heading", Static).update(f"Price history · {pair.quote}")
-            self.query_one(CandleChart).show_history(self._timeframe, status="Loading price history…")
+            self.query_one(CandleChart).reset_history(self._timeframe, status="Loading price history…")
             headlines.update("Loading headlines…")
             panel.scroll_home(animate=False)
             self.action_refresh()
@@ -255,7 +257,7 @@ class TrackerScreen(Screen[None]):
         if timeframe != self._timeframe:
             self._timeframe = timeframe
             if self._selected is not None:
-                self.query_one(CandleChart).show_history(timeframe, status="Loading price history…")
+                self.query_one(CandleChart).reset_history(timeframe, status="Loading price history…")
                 self._read_history(self._selected, timeframe)
 
     def action_refresh(self) -> None:
@@ -308,7 +310,7 @@ class TrackerScreen(Screen[None]):
         if (not get_current_worker().is_cancelled and self._is_current_pair(pair)
                 and self._timeframe == timeframe
                 and self.query_one("#timeframes", Tabs).active == f"interval-{timeframe.value}"):
-            self.query_one(CandleChart).show_history(timeframe, candles, status=status)
+            self.query_one(CandleChart).show_history(candles, status=status)
 
     @work(group="news", exclusive=True)
     async def _read_news(self, pair: Pair) -> None:
