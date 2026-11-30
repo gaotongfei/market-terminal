@@ -45,3 +45,23 @@ def test_visible_window_excludes_old_prices_and_asks_for_room_if_too_small():
     assert "01-12 23:00 UTC" in plot
     assert "Enlarge the terminal" in render_candles(candles, Timeframe.HOURLY, 12, 5).plain
     assert "Enlarge the terminal" in render_candles(candles, Timeframe.HOURLY, 20, 3).plain
+
+
+def test_historical_window_stops_at_the_first_candle_and_handles_gaps():
+    candles = (candle(0, 9, 10, 8, 9), candle(100, 99, 100, 98, 99))
+    earliest = render_candles(candles, Timeframe.HOURLY, 32, 5, end=_OPEN - timedelta(hours=1)).plain
+    assert earliest.endswith("01-12 00:00 → 01-12 20:00 UTC")
+    assert " 10\n" in earliest and "100" not in earliest
+    gap = render_candles(candles, Timeframe.HOURLY, 32, 5, end=_OPEN + timedelta(hours=70)).plain
+    assert "No candles" in gap
+    assert gap.endswith("01-14 02:00 → 01-14 22:00 UTC")
+
+
+def test_fixed_price_range_clips_wicks_without_drawing_out_of_range_bodies():
+    candles = (candle(0, 1, 15, 1, 2), candle(1, 20, 24, 19, 23), candle(2, 3, 12, 2, 7))
+    lines = render_candles(
+        candles, Timeframe.HOURLY, 40, 6, price_range=(Decimal(4), Decimal(10)),
+    ).plain.splitlines()
+    assert lines[0] == "│┄│ 10"
+    assert lines[2] == "│┄█ 7"
+    assert lines[4] == "│┄█ 4"

@@ -34,6 +34,9 @@
     height: 1fr;
 }
 
+#price-history:focus { background: $boost; }
+#chart-help { height: 1; }
+
 #headline-panel {
     height: 1fr;
     border-left: solid transparent;

@@ -199,6 +199,88 @@ async def test_price_and_news_tabs_follow_the_watchlist_and_allow_timeframe_chan
         assert history_calls[-1] == (ETH.symbol, "15m")
 
 
+async def test_chart_keys_pan_loaded_history_and_keep_view_across_refresh(tmp_path):
+    store = Watchlist(tmp_path / "watchlist.json")
+    store.save((ETH, APPLE))
+    offset = 0
+    history_calls = []
+    opened_at = datetime(2026, 1, 12, tzinfo=UTC)
+
+    def handler(request):
+        if not request.url.path.endswith("klines"):
+            return good_response(request)
+        interval = request.url.params["interval"]
+        step = Timeframe(interval).duration
+        history_calls.append((request.url.params["symbol"], interval))
+        return httpx.Response(200, json=[
+            [int((opened_at + step * i).timestamp()) * 1000, "100", "108" if i < 1000 else "120", "92", "103"]
+            for i in range(offset, offset + 1000)
+        ])
+
+    def right_edge(index, timeframe=Timeframe.HOURLY):
+        return f"{opened_at + timeframe.duration * index:%m-%d %H:%M} UTC"
+
+    http, app = make_app(handler, store)
+    async with http, app.run_test(size=(136, 26)) as pilot:
+        await settle(app, pilot)
+        chart = app.screen.query_one(CandleChart)
+        latest = chart.render().plain
+        assert latest.splitlines()[0].count("│") > 60
+        assert latest.endswith(right_edge(999))
+        await pilot.press("tab", "tab", "tab")
+        assert app.screen.focused is chart
+
+        await pilot.press("left")
+        older = chart.render().plain
+        assert older != latest and not older.endswith(right_edge(999))
+        await pilot.press("right")
+        assert chart.render().plain == latest
+
+        await pilot.press("left", "+")
+        zoomed = chart.render().plain
+        assert zoomed != older and zoomed.splitlines()[-1] == older.splitlines()[-1]
+        assert zoomed.splitlines()[0].endswith("106.4")
+        await pilot.press("-")
+        assert chart.render().plain == older
+        await pilot.press("+")
+        assert history_calls == [(ETH.symbol, "1h")]
+
+        offset = 1
+        await pilot.press("r")
+        await settle(app, pilot)
+        assert chart.render().plain == zoomed
+        assert history_calls == [(ETH.symbol, "1h")] * 2
+
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+        assert chart.render().plain.splitlines()[-1].split(" → ")[-1] == zoomed.splitlines()[-1].split(" → ")[-1]
+        await pilot.press("end")
+        assert chart.render().plain.endswith(right_edge(1000))
+        assert chart.render().plain.splitlines()[0].endswith("106.4")
+        await pilot.press("0")
+        assert chart.render().plain.splitlines()[0].endswith("120")
+        offset = 2
+        await pilot.press("r")
+        await settle(app, pilot)
+        assert chart.render().plain.endswith(right_edge(1001))
+
+        await pilot.press("left", "+")
+        assert await pilot.click("#interval-15m")
+        await settle(app, pilot)
+        assert chart.render().plain.endswith(right_edge(1001, Timeframe.FIFTEEN_MINUTES))
+        assert chart.render().plain.splitlines()[0].endswith("120")
+
+        assert await pilot.click(chart, offset=(1, 1))
+        assert app.screen.focused is chart
+        await pilot.press("left", "+")
+        assert await pilot.click("#watchlist", offset=(1, 0))
+        await pilot.press("down")
+        await settle(app, pilot)
+        assert history_calls[-1] == (APPLE.symbol, "15m")
+        assert chart.render().plain.endswith(right_edge(1001, Timeframe.FIFTEEN_MINUTES))
+        assert chart.render().plain.splitlines()[0].endswith("120")
+
+
 @pytest.mark.parametrize("show_url", [False, True])
 async def test_news_source_link_opens_in_browser(tmp_path, monkeypatch, show_url):
     store = Watchlist(tmp_path / "watchlist.json")
