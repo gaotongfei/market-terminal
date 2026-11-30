@@ -18,7 +18,9 @@ The watchlist persists its ordered symbols and base/quote metadata in atomic JSO
 
 Moving the watchlist highlight selects the pair immediately. The search picker still requires explicit confirmation before adding a pair to storage.
 
-The shared watchlist selects the pair for both tabs. Price opens first and shows the exact Binance Spot ticker in its quote asset, with the fetch time, above a separate OHLC chart. The chart reads up to 60 public Binance Spot klines for one of `5m`, `15m`, `1h`, `4h`, `1d`, or `1w`. `1h` is the session default; the chosen timeframe stays selected when the pair changes. The chart fits the latest candles to the terminal in UTC, leaves gaps instead of inventing candles, and can include the still-open candle.
+The shared watchlist selects the pair for both tabs. Price opens first and shows the exact Binance Spot ticker in its quote asset, with the fetch time, above a separate OHLC chart. The chart loads up to the latest 1,000 public Binance Spot klines for one of `5m`, `15m`, `1h`, `4h`, `1d`, or `1w` in a single request. `1h` is the session default; the chosen timeframe stays selected when the pair changes. Terminal width determines how many time slots are visible, not how much history is loaded. The chart uses UTC, leaves gaps instead of inventing candles, and can include the still-open candle.
+
+The chart opens on the latest candles with an auto-fit price scale. Its keyboard controls apply only while it has focus. Panning is local to the loaded history; refresh follows the newest candle only in the latest view and otherwise holds the historical time window as far as the remaining history allows. Manual price zoom holds a fixed range across pans and refreshes until the reader restores auto-fit. Changing pair or timeframe resets both axes.
 
 News shows a best-effort public RSS search for the base asset, newest first and bounded in size and age. Only usable entries with a publisher, publication time, and HTTPS source link are displayed. An RSS redirect is not presented as a direct publisher URL.
 
